@@ -256,6 +256,15 @@ def refresh_company(rec, asof):
     rec.pop('err', None)
 
 
+def fix_codes(R):
+    """38 목록의 종목코드는 틀릴 수 있어, DART 에 코드가 올라오면 매번 그 값으로 맞춘다."""
+    m = {c[0]: c[2] for c in corp_all() if c[2]}
+    for rec in R.values():
+        sc = m.get(rec.get('corp'))
+        if sc and sc != rec.get('code'):
+            log('종목코드 정정', rec['name'], rec.get('code'), '→', sc); rec['code'] = sc
+
+
 # ── 3) 주가 ──────────────────────────────────────────────────────────────────
 def naver(sym):
     r = get('https://fchart.stock.naver.com/sise.nhn', params=dict(symbol=sym, timeframe='day', count=600, requestType=0))
@@ -371,6 +380,9 @@ def main():
             refresh_company(rec, asof); log('DART', rec['name'], rec['list_date'], rec.get('chk'), 'sched' if rec.get('sched') else '-', 'alloc' if rec.get('alloc') else '-')
         except Exception as e:
             rec['err'] = repr(e)[:200]; log('!! DART', rec['name'], rec['err'])
+    if KEY:
+        try: fix_codes(R)
+        except Exception as e: log('!! 종목코드 확인 실패', repr(e)[:160])
     for k, rec in R.items():
         o = OV.get(rec['name'])
         if o: rec.update(o)
