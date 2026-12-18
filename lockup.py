@@ -19,7 +19,9 @@ STATE = os.path.join(ROOT, 'state', 'lockup.json')
 SEED = os.path.join(ROOT, 'seed', 'lockup.json')
 OUT = os.path.join(ROOT, 'out', 'index.html')
 FROM = '2025-07-01'                    # 대상 상장일 시작
-KEY = os.environ.get('DART_KEY', '').strip()
+_RAW = os.environ.get('DART_KEY', '').strip()
+_M = re.search(r'(?<![0-9A-Za-z])[0-9a-fA-F]{40}(?![0-9A-Za-z])', _RAW)
+KEY = _M.group(0) if _M else _RAW      # 따옴표·'DART_API_KEY=' 가 같이 붙어 들어와도 키만 쓴다
 S = requests.Session(); S.verify = False
 S.headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36'
 log = lambda *a: print(*a, flush=True)
@@ -71,6 +73,16 @@ def matrix(tablehtml):
     return grid
 
 
+class DartError(RuntimeError): pass
+
+
+def dart_fail(what, body):
+    """DART 오류 응답(JSON/XML)의 status·message 만 뽑아 예외로 만든다."""
+    t = body.decode('utf-8', 'replace') if isinstance(body, bytes) else body
+    st = re.search(r'status"?\s*[:>]\s*"?(\d{3})', t); ms = re.search(r'message"?\s*[:>]\s*"?([^"<]+)', t)
+    return DartError('%s: DART 응답 %s %s' % (what, st.group(1) if st else '?', ms.group(1).strip() if ms else '(사유 없음)'))
+
+
 HANGUL = re.compile(r'[가-힣]')
 def decode(b):
     best, bn = None, -1
@@ -84,7 +96,7 @@ def decode(b):
 
 def dart_doc(rno):
     r = get('https://opendart.fss.or.kr/api/document.xml', params=dict(crtfc_key=KEY, rcept_no=rno))
-    if r.content[:2] != b'PK': raise RuntimeError('원문 ZIP 아님 %s: %s' % (rno, r.content[:120]))
+    if r.content[:2] != b'PK': raise dart_fail('원문 ' + rno, r.content)
     z = zipfile.ZipFile(io.BytesIO(r.content))
     n = max(z.namelist(), key=lambda n: z.getinfo(n).file_size)
     time.sleep(0.4)
@@ -94,7 +106,9 @@ def dart_doc(rno):
 def dart_list(corp, bgn, end):
     r = get('https://opendart.fss.or.kr/api/list.json', params=dict(crtfc_key=KEY, corp_code=corp, bgn_de=bgn, end_de=end, pblntf_ty='C', page_count=100))
     time.sleep(0.25)
-    return r.json().get('list', [])
+    j = r.json()
+    if j.get('status') not in ('000', '013'): raise dart_fail('공시목록', r.text)      # 013 = 조회 결과 없음
+    return j.get('list', [])
 
 
 _CORP = None
@@ -102,6 +116,7 @@ def corp_all():
     global _CORP
     if _CORP is None:
         r = get('https://opendart.fss.or.kr/api/corpCode.xml', params=dict(crtfc_key=KEY))
+        if r.content[:2] != b'PK': raise dart_fail('회사코드', r.content)
         xml = zipfile.ZipFile(io.BytesIO(r.content)).read('CORPCODE.xml').decode('utf-8')
         _CORP = []
         for m in re.finditer(r'<list>(.*?)</list>', xml, re.S):
@@ -366,6 +381,7 @@ def main():
     src = STATE if os.path.exists(STATE) else SEED
     R = json.load(io.open(src, encoding='utf-8')) if os.path.exists(src) else {}
     log('상태', src, len(R))
+    if KEY and not _M: log('::warning::DART_KEY 형식이 이상합니다 (40자리 영숫자여야 하는데 %d자)' % len(KEY))
     PXI = naver('KOSDAQ'); asof = PXI[-1][0]
     U = universe(R)
     for u in U:
@@ -379,10 +395,10 @@ def main():
         try:
             refresh_company(rec, asof); log('DART', rec['name'], rec['list_date'], rec.get('chk'), 'sched' if rec.get('sched') else '-', 'alloc' if rec.get('alloc') else '-')
         except Exception as e:
-            rec['err'] = repr(e)[:200]; log('!! DART', rec['name'], rec['err'])
+            rec['err'] = repr(e)[:200]; log('::warning::DART', rec['name'], rec['err'])
     if KEY:
         try: fix_codes(R)
-        except Exception as e: log('!! 종목코드 확인 실패', repr(e)[:160])
+        except Exception as e: log('::warning::종목코드 확인 실패', repr(e)[:160])
     for k, rec in R.items():
         o = OV.get(rec['name'])
         if o: rec.update(o)
