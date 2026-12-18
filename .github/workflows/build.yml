@@ -1,0 +1,60 @@
+name: build-dashboard
+
+on:
+  schedule:
+    - cron: "40 7 * * 1-5"     # UTC 07:40 = 한국시간 평일 16:40 (장 마감·일봉 확정 뒤)
+  workflow_dispatch:           # Actions 탭에서 수동 실행 버튼
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests
+
+      - name: 파싱 상태 복원
+        # state/lockup.json = 종목별 DART 파싱 결과 누적본. 없으면 seed/lockup.json 에서 시작한다.
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: lockup-state-${{ github.run_id }}
+          restore-keys: lockup-state-
+
+      - name: 대시보드 빌드
+        env:
+          DART_KEY: ${{ secrets.DART_KEY }}
+          PYTHONIOENCODING: "utf-8"
+        run: python lockup.py
+
+      - name: 사이트 준비
+        run: |
+          mkdir -p _site
+          cp out/index.html _site/index.html
+          touch _site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
